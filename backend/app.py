@@ -1442,10 +1442,23 @@ def _asegurar_columnas_promocion():
     db.session.commit()
 
 
-if __name__ == '__main__':
+
+def inicializar_aplicacion():
     _crear_base_si_no_existe()
+
     with app.app_context():
-        _initialize_rbac()      # crea todas las tablas y carga roles y permisos
+        _initialize_rbac()
         _asegurar_columnas_promocion()
         _crear_admin_inicial()
-    app.run(debug=os.environ.get('MEYER_DEBUG', '0') == '1', port=5001)
+
+
+# Inicializar la aplicación también cuando Gunicorn la importe
+inicializar_aplicacion()
+
+
+if __name__ == '__main__':
+    app.run(
+        host='0.0.0.0',
+        debug=os.environ.get('MEYER_DEBUG', '0') == '1',
+        port=int(os.environ.get('PORT', 5001))
+    )
