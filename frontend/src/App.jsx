@@ -4,6 +4,7 @@ import Inicio from './pages/Inicio.jsx'
 import Horario from './pages/Horario.jsx'
 import Promociones from './pages/Promociones.jsx'
 import DetalleCita from './pages/DetalleCita.jsx'
+import Procedimientos from './pages/Procedimientos.jsx'
 import './panel.css'
 
 const menu = [
@@ -101,7 +102,7 @@ export default function App({ usuario, onSalir }) {
             <Route path="/horario" element={<Horario />} />
             <Route path="/horario/:id" element={<DetalleCita />} />
             <Route path="/promociones" element={<Promociones />} />
-            <Route path="/procedimientos" element={<Pronto titulo="Procedimientos" />} />
+            <Route path="/procedimientos" element={<Procedimientos />} />
             <Route path="/comunidad" element={<Pronto titulo="Comunidad" />} />
           </Routes>
         </main>
