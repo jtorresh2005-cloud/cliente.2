@@ -98,8 +98,6 @@ class Promocion(db.Model):
     vigente_hasta = db.Column(db.Date)
     activa = db.Column(db.Boolean, default=True)
     banner_url = db.Column(db.String(255))
-    categoria = db.Column(db.String(60))              # p. ej. "Cuidado facial"
-    precio_original = db.Column(db.Numeric(10, 2))    # precio sin promoción (se muestra tachado)
 
 class Horario(db.Model):
     __tablename__ = 'horario'
@@ -708,16 +706,21 @@ def cliente_promociones():
     def numero(valor):
         return float(valor) if valor is not None else None
 
+    # El precio normal sale de la tabla servicio: la descripción de la promoción es el nombre del servicio.
+    servicios = {(sv.nombre or '').strip().lower(): sv for sv in Servicio.query.all()}
+
     def precios(p):
-        """Devuelve (precio final, precio original tachado) según la promoción."""
-        descuento, original, paquete = numero(p.descuento_porcentaje), numero(p.precio_original), numero(p.precio_paquete)
+        """Devuelve (precio final, precio normal tachado) de la promoción."""
+        sv = servicios.get((p.descripcion or '').strip().lower())
+        normal = numero(sv.precio) if sv else None
+        descuento, paquete = numero(p.descuento_porcentaje), numero(p.precio_paquete)
         if paquete is not None:
             final = paquete
-        elif descuento and original:
-            final = round(original * (1 - descuento / 100))
+        elif descuento and normal:
+            final = round(normal * (1 - descuento / 100))
         else:
             final = None
-        tachado = original if (final is not None and original and original > final) else None
+        tachado = normal if (final is not None and normal and normal > final) else None
         return final, tachado
 
     resultado = []
@@ -727,7 +730,6 @@ def cliente_promociones():
             "id": p.id_promocion,
             "titulo": p.titulo,
             "descripcion": p.descripcion,
-            "categoria": p.categoria,
             "descuentoPorcentaje": numero(p.descuento_porcentaje),
             "precioFinal": final,
             "precioOriginal": tachado,
@@ -735,6 +737,86 @@ def cliente_promociones():
             "bannerUrl": p.banner_url,
         })
     return jsonify(resultado)
+
+
+def _norm(valor):
+    return (valor or '').strip().lower()
+
+
+def _terminada(cita, proc):
+    """Una atención está terminada si la cita o su procedimiento figuran como finalizados/completados."""
+    return (_norm(cita.estado).startswith(('finaliz', 'complet'))
+            or bool(proc and _norm(proc.estado).startswith(('finaliz', 'complet'))))
+
+
+def _en_proceso(cita, proc):
+    """La atención ya empezó: la cita está 'en proceso/en curso' o el procedimiento tiene hora real de inicio."""
+    return (_norm(cita.estado).startswith(('en proceso', 'en curso', 'en atenci'))
+            or bool(proc and proc.inicio_real))
+
+
+def _pasos_proceso(cita, proc):
+    """Los 5 pasos del seguimiento. Avanzan solos según el estado de la cita, el procedimiento y la firma."""
+    firmada = bool(proc and any('cliente' in _norm(f.tipo_firmante) for f in proc.firmas))
+    terminada = _terminada(cita, proc)
+    iniciada = _en_proceso(cita, proc)
+    if terminada:
+        completados = 5
+    elif iniciada or firmada:
+        completados = 3   # reserva, registro y autorización listos; sigue el procedimiento
+    else:
+        completados = 2   # reserva y registro del cliente ya existen; falta la firma
+    detalle_firma = ('Firma registrada' if firmada else
+                     'Autorización registrada' if (iniciada or terminada) else 'Pendiente de firma')
+    titulos = [
+        ('Reserva realizada', 'Tu cita fue agendada con éxito'),
+        ('Cliente registrado', 'Tus datos están listos'),
+        ('Autorización firmada', detalle_firma),
+        ('Procedimiento en proceso', 'Estamos cuidando de ti'),
+        ('Finalizado', 'Tu experiencia está completa'),
+    ]
+    return [{
+        "titulo": titulo, "detalle": detalle,
+        "estado": 'hecho' if i <= completados else ('actual' if i == completados + 1 else 'pendiente'),
+    } for i, (titulo, detalle) in enumerate(titulos, start=1)]
+
+
+@app.route('/api/cliente/procedimientos', methods=['GET'])
+def cliente_procedimientos():
+    cliente = _cliente_actual()
+    if not cliente:
+        return _deny_scope()
+    citas = (Cita.query.filter_by(id_cliente=cliente.id_cliente)
+             .order_by(Cita.fecha.asc(), Cita.hora_inicio.asc()).all())
+    ids = [c.id_cita for c in citas]
+    procs = {p.id_cita: p for p in Procedimiento.query.filter(Procedimiento.id_cita.in_(ids)).all()} if ids else {}
+
+    vigentes = [c for c in citas
+                if _norm(c.estado) != 'cancelada' and not _terminada(c, procs.get(c.id_cita))]
+    en_curso = [c for c in vigentes if _en_proceso(c, procs.get(c.id_cita))]
+    ahora = datetime.now()
+    futuras = [c for c in vigentes if datetime.combine(c.fecha, c.hora_inicio) >= ahora]
+    terminadas = [c for c in citas if _terminada(c, procs.get(c.id_cita))]
+    # Actual: el que ya empezó; si no, la próxima cita; si no hay ninguna futura, la activa más reciente;
+    # y si todo terminó, el último finalizado (se ve completo hasta que haya una cita nueva).
+    actual = (en_curso[0] if en_curso else futuras[0] if futuras else vigentes[-1] if vigentes
+              else terminadas[-1] if terminadas else None)
+
+    anteriores = [c for c in reversed(citas)
+                  if c is not actual and _terminada(c, procs.get(c.id_cita))]
+    return jsonify({
+        "actual": ({**_cita_cliente_json(actual),
+                    "estado": "Finalizado" if _terminada(actual, procs.get(actual.id_cita)) else "En seguimiento",
+                    "pasos": _pasos_proceso(actual, procs.get(actual.id_cita))} if actual else None),
+        "anteriores": [{
+            "id": c.id_cita,
+            "servicio": c.servicio.nombre if c.servicio else "Procedimiento general",
+            "fecha": c.fecha.isoformat(),
+            "horaInicio": c.hora_inicio.isoformat(),
+            "auxiliar": f"{c.auxiliar.nombres} {c.auxiliar.apellidos}" if c.auxiliar else None,
+            "estado": "Finalizado",
+        } for c in anteriores],
+    })
 
 
 # =============================================================================
@@ -962,6 +1044,8 @@ def _rbac_protect_api():
         return None  # portal del cliente: cada handler valida que la cuenta sea de un cliente
     if path.startswith('/api/campos-personalizados'):
         permission = 'configuracion.gestionar'
+    elif path.startswith('/api/promociones'):
+        permission = 'promociones.gestionar'
     elif 'dashboard-summary' in path:
         permission = 'dashboard.ver'
     elif '/clientes' in path:
@@ -1332,6 +1416,94 @@ def _initialize_rbac():
     db.create_all()
     _seed_rbac()
 
+def _promocion_admin_json(p):
+    return {
+        "id": p.id_promocion, "titulo": p.titulo, "descripcion": p.descripcion,
+        "descuentoPorcentaje": float(p.descuento_porcentaje) if p.descuento_porcentaje is not None else None,
+        "precioPaquete": float(p.precio_paquete) if p.precio_paquete is not None else None,
+        "vigenteDesde": p.vigente_desde.isoformat() if p.vigente_desde else None,
+        "vigenteHasta": p.vigente_hasta.isoformat() if p.vigente_hasta else None,
+        "bannerUrl": p.banner_url, "activa": bool(p.activa),
+    }
+
+
+def _datos_promocion(body, parcial=False):
+    """Valida el cuerpo de una promoción. Devuelve (datos, mensaje_de_error)."""
+    datos = {}
+    if 'titulo' in body or not parcial:
+        titulo = (body.get('titulo') or '').strip()
+        if not titulo:
+            return None, 'El título es obligatorio.'
+        datos['titulo'] = titulo[:150]
+    if 'descripcion' in body:
+        datos['descripcion'] = (body.get('descripcion') or '').strip() or None
+    for clave, columna, tope in (('descuentoPorcentaje', 'descuento_porcentaje', 100), ('precioPaquete', 'precio_paquete', None)):
+        if clave in body:
+            valor = body.get(clave)
+            if valor in (None, ''):
+                datos[columna] = None
+                continue
+            try:
+                numero = float(valor)
+            except (TypeError, ValueError):
+                return None, f'{clave} debe ser un número.'
+            if numero < 0 or (tope is not None and numero > tope):
+                return None, f'{clave} no es válido.'
+            datos[columna] = numero
+    for clave, columna in (('vigenteDesde', 'vigente_desde'), ('vigenteHasta', 'vigente_hasta')):
+        if clave in body:
+            try:
+                datos[columna] = date.fromisoformat(body[clave]) if body[clave] else None
+            except (TypeError, ValueError):
+                return None, f'{clave} debe tener formato AAAA-MM-DD.'
+    if 'bannerUrl' in body:
+        datos['banner_url'] = (body.get('bannerUrl') or '').strip()[:255] or None
+    if 'activa' in body:
+        datos['activa'] = bool(body.get('activa'))
+    return datos, None
+
+
+@app.route('/api/promociones', methods=['GET', 'POST'])
+@require_permission('promociones.gestionar')
+def promociones_admin():
+    if request.method == 'GET':
+        return jsonify([_promocion_admin_json(p) for p in Promocion.query.order_by(Promocion.id_promocion.desc()).all()])
+    datos, error = _datos_promocion(_json_body() or {})
+    if error:
+        return jsonify({'error': error}), 400
+    if datos.get('vigente_desde') and datos.get('vigente_hasta') and datos['vigente_hasta'] < datos['vigente_desde']:
+        return jsonify({'error': 'La fecha final no puede ser anterior a la inicial.'}), 400
+    promo = Promocion(activa=datos.pop('activa', True), **datos)
+    db.session.add(promo)
+    resultado = _save_changes()
+    if resultado:
+        return resultado
+    return jsonify(_promocion_admin_json(promo)), 201
+
+
+@app.route('/api/promociones/<int:promo_id>', methods=['GET', 'PATCH', 'PUT'])
+@require_permission('promociones.gestionar')
+def promocion_admin(promo_id):
+    promo = db.session.get(Promocion, promo_id)
+    if not promo:
+        return jsonify({'error': 'Promoción no encontrada.'}), 404
+    if request.method == 'GET':
+        return jsonify(_promocion_admin_json(promo))
+    datos, error = _datos_promocion(_json_body() or {}, parcial=True)
+    if error:
+        return jsonify({'error': error}), 400
+    desde = datos.get('vigente_desde', promo.vigente_desde)
+    hasta = datos.get('vigente_hasta', promo.vigente_hasta)
+    if desde and hasta and hasta < desde:
+        return jsonify({'error': 'La fecha final no puede ser anterior a la inicial.'}), 400
+    for columna, valor in datos.items():
+        setattr(promo, columna, valor)
+    resultado = _save_changes()
+    if resultado:
+        return resultado
+    return jsonify(_promocion_admin_json(promo))
+
+
 @app.route('/api/campos-personalizados', methods=['GET', 'POST'])
 @require_permission('configuracion.gestionar')
 def campos_personalizados():
@@ -1430,35 +1602,9 @@ def _crear_admin_inicial():
     app.logger.info('Administrador inicial creado: %s', correo)
 
 
-def _asegurar_columnas_promocion():
-    """Agrega a 'promocion' las columnas nuevas si la tabla ya existía sin ellas
-    (db.create_all() crea tablas, pero no modifica las que ya existen)."""
-    from sqlalchemy import inspect, text
-    existentes = {c['name'] for c in inspect(db.engine).get_columns('promocion')}
-    nuevas = {'categoria': 'VARCHAR(60)', 'precio_original': 'DECIMAL(10,2)'}
-    for nombre, tipo in nuevas.items():
-        if nombre not in existentes:
-            db.session.execute(text(f'ALTER TABLE promocion ADD COLUMN {nombre} {tipo} NULL'))
-    db.session.commit()
-
-
-
-def inicializar_aplicacion():
-    _crear_base_si_no_existe()
-
-    with app.app_context():
-        _initialize_rbac()
-        _asegurar_columnas_promocion()
-        _crear_admin_inicial()
-
-
-# Inicializar la aplicación también cuando Gunicorn la importe
-inicializar_aplicacion()
-
-
 if __name__ == '__main__':
-    app.run(
-        host='0.0.0.0',
-        debug=os.environ.get('MEYER_DEBUG', '0') == '1',
-        port=int(os.environ.get('PORT', 5001))
-    )
+    _crear_base_si_no_existe()
+    with app.app_context():
+        _initialize_rbac()      # crea todas las tablas y carga roles y permisos
+        _crear_admin_inicial()
+    app.run(debug=os.environ.get('MEYER_DEBUG', '0') == '1', port=5001)
