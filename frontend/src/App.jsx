@@ -5,6 +5,7 @@ import Horario from './pages/Horario.jsx'
 import Promociones from './pages/Promociones.jsx'
 import DetalleCita from './pages/DetalleCita.jsx'
 import Procedimientos from './pages/Procedimientos.jsx'
+import Comunidad from './pages/Comunidad.jsx'
 import './panel.css'
 
 const menu = [
@@ -14,13 +15,6 @@ const menu = [
   { to: '/procedimientos', label: 'Procedimientos', icon: History },
   { to: '/comunidad', label: 'Comunidad', icon: Users },
 ]
-
-const Pronto = ({ titulo }) => (
-  <div className="pc-page">
-    <h1>{titulo}</h1>
-    <p className="pc-lead">Esta sección estará disponible pronto.</p>
-  </div>
-)
 
 // "Ana Rodríguez Pérez" -> { corto: "Ana R.", iniciales: "AR" }
 function datosUsuario(usuario) {
@@ -103,7 +97,7 @@ export default function App({ usuario, onSalir }) {
             <Route path="/horario/:id" element={<DetalleCita />} />
             <Route path="/promociones" element={<Promociones />} />
             <Route path="/procedimientos" element={<Procedimientos />} />
-            <Route path="/comunidad" element={<Pronto titulo="Comunidad" />} />
+            <Route path="/comunidad" element={<Comunidad iniciales={iniciales} />} />
           </Routes>
         </main>
       </div>

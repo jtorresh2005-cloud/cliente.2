@@ -28,3 +28,16 @@ export const dinero = (n) =>
   new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n)
 
 export const diaMesLocal = (d) => f({ day: 'numeric', month: 'long' }).format(d)
+
+// "Hace 2 horas": recibe la fecha ISO (UTC) de la publicación y el instante actual en milisegundos.
+export function hace(iso, ahora) {
+  const seg = Math.max(0, Math.floor((ahora - new Date(iso).getTime()) / 1000))
+  if (seg < 60) return 'Hace un momento'
+  const min = Math.floor(seg / 60)
+  if (min < 60) return `Hace ${min} ${min === 1 ? 'minuto' : 'minutos'}`
+  const h = Math.floor(min / 60)
+  if (h < 24) return `Hace ${h} ${h === 1 ? 'hora' : 'horas'}`
+  const d = Math.floor(h / 24)
+  if (d < 7) return `Hace ${d} ${d === 1 ? 'día' : 'días'}`
+  return fechaLarga(new Date(iso))
+}
